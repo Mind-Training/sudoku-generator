@@ -25,8 +25,14 @@ LEVEL_SPECS = {
     "medium": ("hidden_single", "hidden_single", (30, 38)),
     "hard": ("locked_candidates", "naked_pair", (24, 34)),
     "expert": ("hidden_pair", "hidden_triple", (22, 30)),
-    "extreme": ("x_wing", "swordfish", (22, 28)),
+    # "extreme" is not a pure technique range: see generateExtremeBoard.
+    "extreme": ("x_wing", "swordfish", (24, 28)),
 }
+
+# Extreme puzzles are either solvable only with advanced named techniques
+# (X-Wing .. Swordfish) or get stuck with the named techniques and then need a
+# single trial-and-error step. Stuck puzzles must leave at least this many cells.
+EXTREME_MIN_STUCK_CELLS = 12
 
 
 class SudokuBoard:
@@ -523,10 +529,13 @@ class SudokuBoard:
         Return (label, meta) where label is one of LEVEL_SPECS.
 
         The label comes from the hardest technique needed to solve the puzzle.
-        Puzzles that cannot be solved with the known techniques are "extreme"
-        with meta["stuck"] = True.
+        Puzzles that cannot be solved with the named techniques are "extreme"
+        with meta["stuck"] = True (and meta["guess_depth"] telling how many
+        nested trial steps they need, None if more than one).
         """
         from .techniques import RANK, TechniqueSolver
+
+        from .techniques import solve_with_trials
 
         result = TechniqueSolver(self.board).solve()
         meta = {
@@ -535,6 +544,9 @@ class SudokuBoard:
             "stuck": not result["solved"],
         }
         if not result["solved"]:
+            trial = solve_with_trials(self.board, max_depth=1)
+            meta["stuck_cells"] = trial["stuck_cells"]
+            meta["guess_depth"] = trial["guess_depth"]
             return ("extreme", meta)
         hardest = result["hardest"]
         for label, (_low, high, _clues) in LEVEL_SPECS.items():
@@ -587,6 +599,8 @@ class SudokuBoard:
         level = level.lower()
         if level not in LEVEL_SPECS:
             raise ValueError("Invalid level. Use easy|medium|hard|expert|extreme.")
+        if level == "extreme":
+            return self.generateExtremeBoard(max_tries=max_tries, rng_seed=rng_seed)
         low, high, clues_range = LEVEL_SPECS[level]
         return self.generateGameBoardByTechnique(
             min_technique=low,
@@ -652,6 +666,67 @@ class SudokuBoard:
 
             result = TechniqueSolver(self.board).solve(max_rank=high)
             if result["solved"] and low <= result["hardest"] <= high:
+                return fullBoard, copy.deepcopy(self)
+
+        return fullBoard, None
+
+
+    # Extreme generator (level 4)
+    def generateExtremeBoard(self, max_tries=3000, rng_seed=None):
+        """
+        Generate a unique, NON-symmetric puzzle (24-28 clues) in the style of
+        newspaper "expert" grids. It is accepted when either:
+          - it is solved by named techniques and needs X-Wing, XY-Wing or
+            Swordfish, or
+          - the named techniques get stuck with at least
+            EXTREME_MIN_STUCK_CELLS cells left, and a single trial-and-error
+            step (assume a candidate, propagate singles, hit a contradiction)
+            is enough to finish.
+
+        Return (fullBoard, puzzleBoard), or (fullBoard, None) if none was found.
+        """
+        from .techniques import RANK, TechniqueSolver, count_solutions, solve_with_trials
+
+        if rng_seed is not None:
+            random.seed(rng_seed)
+
+        _low, _high, (min_clues, max_clues) = LEVEL_SPECS["extreme"]
+        advanced_low, advanced_high = RANK["x_wing"], RANK["swordfish"]
+
+        self.__generateFullBoard()
+        fullBoard = copy.deepcopy(self)
+        cells = [(r, c) for r in range(9) for c in range(9)]
+
+        for _ in range(max_tries):
+            self.board = copy.deepcopy(fullBoard.board)
+            target = random.randint(min_clues, max_clues)
+            clues = 81
+            random.shuffle(cells)
+            for (r, c) in cells:
+                if clues <= target:
+                    break
+                keep = self.board[r][c]
+                self.board[r][c] = 0
+                if count_solutions(self.board) != 1:
+                    self.board[r][c] = keep
+                else:
+                    clues -= 1
+
+            if not (min_clues <= clues <= max_clues):
+                continue
+
+            result = TechniqueSolver(self.board).solve()
+            if result["solved"]:
+                if advanced_low <= result["hardest"] <= advanced_high:
+                    return fullBoard, copy.deepcopy(self)
+                continue
+
+            result = solve_with_trials(self.board, max_depth=1)
+            if (
+                result["solved"]
+                and result["guess_depth"] == 1
+                and result["stuck_cells"] >= EXTREME_MIN_STUCK_CELLS
+            ):
                 return fullBoard, copy.deepcopy(self)
 
         return fullBoard, None

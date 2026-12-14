@@ -36,9 +36,11 @@ def generateSudokus(
 
     9x9 levels are defined by the hardest human technique the puzzle needs
     (see techniques.py and LEVEL_SPECS): 0 singles only, 1 hidden singles,
-    2 locked candidates / naked pairs, 3 hidden pairs / triples, 4 X-Wing,
-    XY-Wing or Swordfish. Every puzzle is solvable without guessing and a level
-    never falls back to another one: if none is found, RuntimeError.
+    2 locked candidates / naked pairs, 3 hidden pairs / triples. Levels 0..3 are
+    solvable without guessing; level 4 (extreme) has no symmetry, 24-28 clues
+    and either needs X-Wing / XY-Wing / Swordfish or one trial-and-error step
+    after the named techniques get stuck. A level never falls back to another
+    one: if none is found, RuntimeError.
     For sizes 4 and 6 the level is ignored.
 
     - size=9 → sudoku clásico 9x9 usando SudokuBoard.generateGameBoardByDifficulty

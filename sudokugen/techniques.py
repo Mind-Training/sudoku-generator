@@ -83,7 +83,28 @@ class TechniqueSolver:
         return removed
 
     def _contradiction(self) -> bool:
-        return any(not options for options in self.cand.values())
+        if any(not options for options in self.cand.values()):
+            return True
+        # A digit still missing from a unit must have a cell left for it.
+        for unit in UNITS:
+            placed = {self.board[r][c] for r, c in unit}
+            for n in range(1, 10):
+                if n not in placed and not any(
+                    cell in self.cand and n in self.cand[cell] for cell in unit
+                ):
+                    return True
+        return False
+
+    def clone(self) -> "TechniqueSolver":
+        other = object.__new__(TechniqueSolver)
+        other.board = [row[:] for row in self.board]
+        other.cand = {cell: set(options) for cell, options in self.cand.items()}
+        other.usage = dict(self.usage)
+        other.hardest = self.hardest
+        return other
+
+    def unsolved_cells(self) -> int:
+        return sum(1 for r in range(9) for c in range(9) if self.board[r][c] == 0)
 
     def is_solved(self) -> bool:
         return all(self.board[r][c] != 0 for r in range(9) for c in range(9))
@@ -259,6 +280,77 @@ class TechniqueSolver:
             "hardest_name": TECHNIQUES[self.hardest] if self.hardest >= 0 else None,
             "usage": dict(self.usage),
         }
+
+
+def _propagate_singles(solver: TechniqueSolver) -> bool:
+    """Apply naked/hidden singles until stuck. False when a contradiction appears."""
+    while True:
+        if solver._contradiction():
+            return False
+        if solver.is_solved():
+            return True
+        if solver._naked_single() or solver._hidden_single():
+            continue
+        return True
+
+
+def _refutes(solver: TechniqueSolver, cell: Cell, value: int, depth: int) -> bool:
+    """True if assuming `value` in `cell` provably leads to a contradiction."""
+    trial = solver.clone()
+    trial._place(cell, value)
+    if not _propagate_singles(trial):
+        return True
+    if depth > 1 and not trial.is_solved():
+        trial.solve()
+        if trial._contradiction():
+            return True
+        for other in sorted(trial.cand, key=lambda c: len(trial.cand[c])):
+            for v in sorted(trial.cand[other]):
+                if _refutes(trial, other, v, depth - 1):
+                    return True
+    return False
+
+
+def solve_with_trials(grid: List[List[int]], max_depth: int = 1) -> dict:
+    """
+    Like TechniqueSolver.solve(), but when the named techniques get stuck it
+    also allows "trial and error" steps: assume a candidate, propagate with
+    singles, and eliminate it if that leads to a contradiction.
+
+    Returns the usual solve() result plus:
+      stuck_cells  cells still empty when the named techniques first got stuck
+      guess_depth  0 if no trial was needed, otherwise the depth that solved it
+                   (None when `max_depth` is not enough)
+    """
+    solver = TechniqueSolver(grid)
+    result = solver.solve()
+    stuck_cells = solver.unsolved_cells()
+    if result["solved"]:
+        result.update(stuck_cells=0, guess_depth=0)
+        return result
+
+    for depth in range(1, max_depth + 1):
+        progress = True
+        while progress and not solver.is_solved():
+            progress = False
+            if solver._contradiction():
+                break
+            for cell in sorted(solver.cand, key=lambda c: len(solver.cand[c])):
+                for value in sorted(solver.cand[cell]):
+                    if _refutes(solver, cell, value, depth):
+                        solver.cand[cell].discard(value)
+                        solver.solve()
+                        progress = True
+                        break
+                if progress:
+                    break
+        if solver.is_solved():
+            result = solver._result()
+            result.update(stuck_cells=stuck_cells, guess_depth=depth)
+            return result
+    result = solver._result()
+    result.update(stuck_cells=stuck_cells, guess_depth=None)
+    return result
 
 
 def rate_by_technique(grid: List[List[int]]) -> dict:
