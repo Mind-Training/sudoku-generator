@@ -12,7 +12,7 @@ from typing import Iterable, List, Dict, Optional, Union
 
 from .sudoku_board import SudokuBoard, MiniSudokuBoard6x6, MiniSudokuBoard4x4
 
-_LEVEL_MAP = {0: "easy", 1: "medium", 2: "hard", 3: "expert"}
+_LEVEL_MAP = {0: "easy", 1: "medium", 2: "hard", 3: "expert", 4: "extreme"}
 
 def _grid_to_multiline_string(grid, empty_char: str = "#") -> str:
     """Convert a square matrix (6x6, 9x9, ...) to N lines, using '#' for zeros."""
@@ -32,7 +32,16 @@ def generateSudokus(
     size: int = 9,
 ) -> List[Dict[str, str]]:
     """
-    Generate `number` sudokus of difficulty `level` (0..3).
+    Generate `number` sudokus of difficulty `level` (0..4).
+
+    9x9 levels are defined by the hardest human technique the puzzle needs
+    (see techniques.py and LEVEL_SPECS): 0 singles only, 1 hidden singles,
+    2 locked candidates / naked pairs, 3 hidden pairs / triples. Levels 0..3 are
+    solvable without guessing; level 4 (extreme) has no symmetry, 24-28 clues
+    and either needs X-Wing / XY-Wing / Swordfish or one trial-and-error step
+    after the named techniques get stuck. A level never falls back to another
+    one: if none is found, RuntimeError.
+    For sizes 4 and 6 the level is ignored.
 
     - size=9 → sudoku clásico 9x9 usando SudokuBoard.generateGameBoardByDifficulty
     - size=6 → mini-sudoku 6x6 (bloques 2x3, números 1-6, 8-12 pistas, solución única)
@@ -42,7 +51,7 @@ def generateSudokus(
       { "level": "0|1|2|3", "board": "<N lines with #>", "solution": "<N lines with digits>" }
     """
     if level not in _LEVEL_MAP:
-        raise ValueError("level must be one of {0,1,2,3}")
+        raise ValueError("level must be one of {0,1,2,3,4}")
     if number <= 0:
         return []
     if size not in (4, 6, 9):
@@ -53,12 +62,13 @@ def generateSudokus(
 
     for i in range(number):
         if size == 9:
-            # Sudoku clásico, dejamos TODO igual que antes
             sb = SudokuBoard()
             full_board, puzzle_board = sb.generateGameBoardByDifficulty(
                 level=level_str,
-                rng_seed=rng_seed,
+                rng_seed=None if rng_seed is None else rng_seed + i,
             )
+            if puzzle_board is None:
+                raise RuntimeError(f"could not generate a {level_str} sudoku")
         elif size == 6:
             # Mini-sudoku 6x6:
             # - Bloques 2x3 (3 columnas de bloques x 2 filas de bloques)
