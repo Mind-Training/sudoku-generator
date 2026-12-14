@@ -18,6 +18,17 @@ __maintainer__ = 'Daniel'
 __email__ = 'pedro.a.hdez.a@gmail.com'
 
 
+# Difficulty = hardest human technique the puzzle needs (see techniques.py).
+# level -> (min technique, max technique, (min clues, max clues))
+LEVEL_SPECS = {
+    "easy": ("naked_single", "naked_single", (36, 49)),
+    "medium": ("hidden_single", "hidden_single", (30, 38)),
+    "hard": ("locked_candidates", "naked_pair", (24, 34)),
+    "expert": ("hidden_pair", "hidden_triple", (22, 30)),
+    "extreme": ("x_wing", "swordfish", (22, 28)),
+}
+
+
 class SudokuBoard:
     def __init__(self, board=None):
         self.__resetBoard()
@@ -506,41 +517,30 @@ class SudokuBoard:
             "branching": branching_score
         }
 
-    # Difficulty rating (hybrid) 
+    # Difficulty rating
     def rateDifficulty(self):
         """
-        Return (label, meta) where label ∈ {"easy","medium","hard","expert"}.
-        Meta contains human usage and backtracking metrics.
-        """
-        b = [row[:] for row in self.board]
-        human = self.__human_solve(b)
-        if human["solved_without_guess"]:
-            u = human["usage"]
-            human_score = (
-                u["naked_singles"] * 1 +
-                u["hidden_singles"] * 3 +
-                u["locked"] * 2 +
-                u["pairs"] * 4
-            )
-            if human_score <= 40:
-                return ("easy", {"human_usage": u, "stuck": False, "guess_depth": 0, "nodes": 0, "branching": 0})
-            elif human_score <= 120:
-                return ("medium", {"human_usage": u, "stuck": False, "guess_depth": 0, "nodes": 0, "branching": 0})
-            else:
-                return ("hard", {"human_usage": u, "stuck": False, "guess_depth": 0, "nodes": 0, "branching": 0})
+        Return (label, meta) where label is one of LEVEL_SPECS.
 
-        # Fallback to MRV+LCV when human solver gets stuck
-        metr = self.__backtrack_with_metrics(self.board)
-        depth = metr["depth_needed"] or 0
-        is_expert = (depth >= 2) or (metr["branching"] >= 140)
-        label = "expert" if is_expert else "hard"
-        return (label, {
-            "human_usage": human["usage"],
-            "stuck": True,
-            "guess_depth": depth,
-            "nodes": metr["nodes"],
-            "branching": metr["branching"],
-        })
+        The label comes from the hardest technique needed to solve the puzzle.
+        Puzzles that cannot be solved with the known techniques are "extreme"
+        with meta["stuck"] = True.
+        """
+        from .techniques import RANK, TechniqueSolver
+
+        result = TechniqueSolver(self.board).solve()
+        meta = {
+            "technique": result["hardest_name"],
+            "usage": result["usage"],
+            "stuck": not result["solved"],
+        }
+        if not result["solved"]:
+            return ("extreme", meta)
+        hardest = result["hardest"]
+        for label, (_low, high, _clues) in LEVEL_SPECS.items():
+            if hardest <= RANK[high]:
+                return (label, meta)
+        return ("extreme", meta)
 
     # Symmetry + difficulty predicates 
     def __symmetrize_positions(self):
@@ -575,106 +575,87 @@ class SudokuBoard:
             return meta.get("stuck", False) and (meta.get("guess_depth", 0) >= 2 or meta.get("branching", 0) >= 140)
         return False
 
-    # Difficulty-based generator with symmetry 
-    def generateGameBoardByDifficulty(self, level="medium", max_tries=80, rng_seed=None):
+    # Difficulty-based generator with symmetry
+    def generateGameBoardByDifficulty(self, level="medium", max_tries=3000, rng_seed=None):
         """
-        Generate a unique symmetric puzzle filtered by human difficulty.
-        Return (fullBoard, puzzleBoard). If exact match fails, return best attempt.
+        Generate a unique symmetric puzzle whose hardest required human
+        technique matches `level` (easy|medium|hard|expert|extreme).
+
+        Return (fullBoard, puzzleBoard). puzzleBoard is None when no puzzle of
+        that level was found: there is deliberately no fallback to another level.
         """
+        level = level.lower()
+        if level not in LEVEL_SPECS:
+            raise ValueError("Invalid level. Use easy|medium|hard|expert|extreme.")
+        low, high, clues_range = LEVEL_SPECS[level]
+        return self.generateGameBoardByTechnique(
+            min_technique=low,
+            max_technique=high,
+            clues_range=clues_range,
+            max_tries=max_tries,
+            rng_seed=rng_seed,
+        )
+
+    # Technique-based generator (level "extreme")
+    def generateGameBoardByTechnique(
+        self,
+        min_technique="x_wing",
+        max_technique="swordfish",
+        clues_range=(22, 28),
+        max_tries=400,
+        rng_seed=None,
+    ):
+        """
+        Generate a unique symmetric puzzle that a human can solve with named
+        techniques, where the hardest technique needed lies between
+        `min_technique` and `max_technique` (see techniques.TECHNIQUES).
+
+        Return (fullBoard, puzzleBoard), or (fullBoard, None) when no puzzle
+        matched within `max_tries`: there is deliberately no fallback to an
+        easier puzzle.
+        """
+        from .techniques import RANK, TechniqueSolver, count_solutions
+
         if rng_seed is not None:
             random.seed(rng_seed)
 
-        level = level.lower()
-        # Tunable clue ranges
-        clues_ranges = {
-            "easy": (36, 49),
-            "medium": (30, 38),
-            "hard": (26, 32),
-            "expert": (20, 28),
-        }
+        low, high = RANK[min_technique], RANK[max_technique]
+        min_clues, max_clues = clues_range
 
-        if level not in clues_ranges:
-            raise ValueError("Invalid level. Use easy|medium|hard|expert.")
-
-        min_clues, max_clues = clues_ranges[level]
-
-        # Start from a full valid board
         self.__generateFullBoard()
         fullBoard = copy.deepcopy(self)
 
-        best_puzzle = None
-        best_label_gap = 99  # 0 means exact match
-
         for _ in range(max_tries):
-            # Reset puzzle to full
             self.board = copy.deepcopy(fullBoard.board)
-
-            # Remove cells symmetrically to target a clue count
-            pairs = self.__symmetrize_positions()
             clues_target = random.randint(min_clues, max_clues)
             to_remove = 81 - clues_target
 
             removed = 0
-            for (a, b) in pairs:
+            for (a, b) in self.__symmetrize_positions():
                 if removed >= to_remove:
                     break
                 (ar, ac), (br, bc) = a, b
                 if self.board[ar][ac] == 0 or self.board[br][bc] == 0:
                     continue
-                keep_a = self.board[ar][ac]
-                keep_b = self.board[br][bc]
+                keep_a, keep_b = self.board[ar][ac], self.board[br][bc]
                 self.board[ar][ac] = 0
                 self.board[br][bc] = 0
-
-                if not self.__has_unique_solution():
+                if count_solutions(self.board) != 1:
                     self.board[ar][ac] = keep_a
                     self.board[br][bc] = keep_b
                     continue
-
                 removed += 2
 
-            # Fine-tune single removal if needed
-            if removed < to_remove:
-                positions = [(r, c) for r in range(9) for c in range(9)]
-                random.shuffle(positions)
-                for (r, c) in positions:
-                    if removed >= to_remove:
-                        break
-                    if self.board[r][c] == 0:
-                        continue
-                    keep = self.board[r][c]
-                    self.board[r][c] = 0
-                    if self.__has_unique_solution():
-                        removed += 1
-                    else:
-                        self.board[r][c] = keep
-
-            # Clue range filter
-            current_clues = sum(1 for r in range(9) for c in range(9) if self.board[r][c] != 0)
-            if not (min_clues <= current_clues <= max_clues):
+            clues = sum(1 for r in range(9) for c in range(9) if self.board[r][c] != 0)
+            if not (min_clues <= clues <= max_clues):
                 continue
 
-            # Avoid trivial “hard/expert”: limit initial singles
-            singles0 = self.__count_initial_singles()
-            if level in ("hard", "expert") and singles0 > 3:
-                continue
-
-            # Rate difficulty and accept if it matches
-            label, meta = self.rateDifficulty()
-            if self.__difficulty_predicate(level, meta):
+            result = TechniqueSolver(self.board).solve(max_rank=high)
+            if result["solved"] and low <= result["hardest"] <= high:
                 return fullBoard, copy.deepcopy(self)
 
-            # Keep best near-match for fallback
-            order = {"easy": 0, "medium": 1, "hard": 2, "expert": 3}
-            gap = abs(order.get(label, 0) - order[level])
-            if gap < best_label_gap:
-                best_label_gap = gap
-                best_puzzle = copy.deepcopy(self)
+        return fullBoard, None
 
-        # Fallback to best attempt or the current state
-        if best_puzzle is not None:
-            return fullBoard, best_puzzle
-        return fullBoard, copy.deepcopy(self)
 
 class MiniSudokuBoard6x6:
     """
